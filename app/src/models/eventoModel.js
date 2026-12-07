@@ -7,6 +7,13 @@ const Eventos = sequelize.define('Eventos', {
     primaryKey: true,
     autoIncrement: true
   },
+  // 'unico' | 'temporada' | 'gira' (ver src/utils/eventoFechas.js)
+  tipo: {
+    type: DataTypes.STRING(20),
+    allowNull: false,
+    defaultValue: 'unico',
+    validate: { isIn: [['unico', 'temporada', 'gira']] }
+  },
   titulo: {
     type: DataTypes.STRING,
     allowNull: false,
@@ -23,9 +30,10 @@ const Eventos = sequelize.define('Eventos', {
     type: DataTypes.DATE,
     allowNull: true
   },
+  // Opcional en las temporadas (exposiciones), que usan «horario»
   hora_inicio: {
     type: DataTypes.TIME,
-    allowNull: false
+    allowNull: true
   },
   hora_fin: {
     type: DataTypes.TIME,
@@ -60,6 +68,11 @@ const Eventos = sequelize.define('Eventos', {
 },
 photo: {
   type: DataTypes.STRING(255),
+  allowNull: true,
+},
+// Horario en texto de las temporadas, p. ej. «Mar–Dom, 10–20 h»
+horario: {
+  type: DataTypes.STRING(120),
   allowNull: true,
 }
 }, 
