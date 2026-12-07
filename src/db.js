@@ -33,6 +33,12 @@ const testConnection = async () => {
     await sequelize.authenticate();
     console.log('Connection has been established successfully.');
     await syncroModel();
+    // Columnas y tablas nuevas que falten (seguro en cada arranque: solo añade)
+    try {
+      await require('./esquema').asegurarEsquema(sequelize);
+    } catch (error) {
+      console.error('No se ha podido poner al día la base de datos (aplicar a mano migrations/*.sql):', error.message);
+    }
   } catch (error) {
     console.error('Unable to connect to the database:', error);
   }
