@@ -1,30 +1,55 @@
 const moment = require('moment');
-const Eventos = require('../models/eventoModel');
 const { validationResult } = require('express-validator');
+const { sequelize } = require('../db');
+const Eventos = require('../models/eventoModel');
+const EventoFecha = require('../models/eventoFechaModel');
+const { prepararDatos } = require('../utils/eventoFechas');
+
+const hora = h => (h ? moment(h, 'HH:mm:ss').format('HH:mm') : null);
+
+// Formato de salida de un evento: fechas AAAA-MM-DD, horas HH:mm y, en las giras, sus fechas ordenadas
+const formatear = evento => {
+  const e = evento.toJSON();
+  return {
+    ...e,
+    tipo: e.tipo || 'unico',
+    fecha: moment(e.fecha).format('YYYY-MM-DD'),
+    fecha_fin: e.fecha_fin ? moment(e.fecha_fin).format('YYYY-MM-DD') : null,
+    hora_inicio: hora(e.hora_inicio),
+    hora_fin: hora(e.hora_fin),
+    fechas: (e.fechas ?? [])
+      .map(f => ({ ...f, fecha: moment(f.fecha).format('YYYY-MM-DD'), hora: hora(f.hora) }))
+      .sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.hora ?? '').localeCompare(b.hora ?? '')),
+  };
+};
+
+const conFechas = { include: [{ model: EventoFecha, as: 'fechas' }] };
+
+const erroresValidacion = (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ errors: errors.array() });
+    return true;
+  }
+  return false;
+};
 
 // Obtener todos los eventos
 const getEventos = async (req, res) => {
   try {
-    const errors = validationResult(req);
-
-    // Si hay errores de validación, responde con un estado 400 Bad Request
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+    if (erroresValidacion(req, res)) return;
+    let eventos;
+    try {
+      eventos = await Eventos.findAll(conFechas);
+    } catch (error) {
+      // Si la tabla de fechas aún no existe (base de datos sin poner al día), los eventos sin fechas
+      console.error('Eventos sin fechas de gira:', error.message);
+      eventos = await Eventos.findAll();
     }
-    // Obtener todos los eventos de la base de datos
-    const eventos = await Eventos.findAll();
-    const eventosConFechasFormateadas = eventos.map(evento => ({
-      ...evento.toJSON(),
-      fecha: moment(evento.fecha).format('YYYY-MM-DD'),
-      fecha_fin: evento.fecha_fin ? moment(evento.fecha_fin).format('YYYY-MM-DD') : null,
-      hora_inicio: evento.hora_inicio ? moment(evento.hora_inicio, 'HH:mm:ss').format('HH:mm') : null,
-      hora_fin: evento.hora_fin ? moment(evento.hora_fin, 'HH:mm:ss').format('HH:mm') : null
-    }));
-    // Enviar una respuesta al cliente
     res.status(200).json({
       code: 1,
       message: 'Eventos Listados',
-      data: eventosConFechasFormateadas
+      data: eventos.map(formatear)
     });
   } catch (error) {
     console.error(error);
@@ -38,37 +63,18 @@ const getEventos = async (req, res) => {
 // Obtener un evento por ID
 const getEventoById = async (req, res) => {
   try {
-    const errors = validationResult(req);
-
-    // Si hay errores de validación, responde con un estado 400 Bad Request
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { id } = req.params;
-
-    // Buscar un evento por su ID en la base de datos
-    const evento = await Eventos.findByPk(id);
+    if (erroresValidacion(req, res)) return;
+    const evento = await Eventos.findByPk(req.params.id, conFechas);
     if (!evento) {
       return res.status(404).json({
         code: -6,
         message: 'Evento no encontrado'
       });
     }
-    // findByPk devuelve un único evento, no un array
-    const eventoConFechasFormateadas = {
-      ...evento.toJSON(),
-      fecha: moment(evento.fecha).format('YYYY-MM-DD'),
-      fecha_fin: evento.fecha_fin ? moment(evento.fecha_fin).format('YYYY-MM-DD') : null,
-      hora_inicio: evento.hora_inicio ? moment(evento.hora_inicio, 'HH:mm:ss').format('HH:mm') : null,
-      hora_fin: evento.hora_fin ? moment(evento.hora_fin, 'HH:mm:ss').format('HH:mm') : null
-    };
-
-    // Enviar una respuesta al cliente
     res.status(200).json({
       code: 1,
       message: 'Detalle del Evento',
-      data: eventoConFechasFormateadas
+      data: formatear(evento)
     });
   } catch (error) {
     console.error(error);
@@ -82,45 +88,23 @@ const getEventoById = async (req, res) => {
 // Agregar un evento
 const addEvento = async (req, res) => {
   try {
-    const errors = validationResult(req);
+    if (erroresValidacion(req, res)) return;
+    const { datos, fechas, error, codigo } = prepararDatos(req.body);
+    if (error) return res.status(400).json({ code: codigo ?? -61, message: error });
 
-    // Si hay errores de validación, responde con un estado 400 Bad Request
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
+    const id = await sequelize.transaction(async transaction => {
+      const evento = await Eventos.create({ ...datos, photo: req.file ? req.file.filename : null }, { transaction });
+      if (fechas.length) {
+        await EventoFecha.bulkCreate(fechas.map(f => ({ ...f, id_evento: evento.id_evento })), { transaction });
+      }
+      return evento.id_evento;
+    });
 
-    const { titulo, descripcion, fecha, fecha_fin, hora_inicio, hora_fin, color, entrada, precio, ubicacion } = req.body;
-    let photo = req.file ? req.file.filename : null;
-
-    // Validación adicional para precio si la entrada es 'Pago'
-    if (entrada === 'Pago' && (!precio || precio <= 0)) {
-      return res.status(400).json({
-        code: -62,
-        message: 'Debe proporcionar un precio válido cuando el evento tiene un costo'
-      });
-    }
-
-    const newEvento = new Eventos ({
-        titulo,
-        descripcion,
-        fecha,
-        fecha_fin,
-        hora_inicio,
-        hora_fin,
-        color,
-        entrada,
-        precio: entrada === 'Pago' ? precio : null,
-        ubicacion,
-        photo
-      });
-      await newEvento.save();
-
-      res.status(200).json({
+    res.status(200).json({
       code: 1,
       message: 'Evento agregado con éxito',
-      data: newEvento
+      data: formatear(await Eventos.findByPk(id, conFechas))
     });
-   
   } catch (error) {
     console.error(error);
     res.status(500).json({
@@ -133,25 +117,8 @@ const addEvento = async (req, res) => {
 // Actualizar un evento
 const updateEvento = async (req, res) => {
   try {
-    const errors = validationResult(req);
-
-    // Si hay errores de validación, responde con un estado 400 Bad Request
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
+    if (erroresValidacion(req, res)) return;
     const { id } = req.params;
-    const { titulo, descripcion, fecha, fecha_fin, hora_inicio, hora_fin, color, entrada, precio, ubicacion, photo } = req.body;
-
-    // Validación adicional para precio si la entrada es 'Pago'
-    if (entrada === 'Pago' && (!precio || precio <= 0)) {
-      return res.status(400).json({
-        code: -62,
-        message: 'Debe proporcionar un precio válido cuando el evento tiene un costo'
-      });
-    }
-
-    // Buscar un evento por su ID en la base de datos
     const evento = await Eventos.findByPk(id);
     if (!evento) {
       return res.status(404).json({
@@ -159,26 +126,24 @@ const updateEvento = async (req, res) => {
         message: 'Evento no encontrado'
       });
     }
+    const { datos, fechas, error, codigo } = prepararDatos(req.body);
+    if (error) return res.status(400).json({ code: codigo ?? -61, message: error });
 
-    // Actualizar el evento
-    evento.titulo = titulo;
-    evento.descripcion = descripcion;
-    evento.fecha = fecha;
-    evento.fecha_fin = fecha_fin;
-    evento.hora_inicio = hora_inicio;
-    evento.hora_fin = hora_fin;
-    evento.color = color;
-    evento.entrada = entrada;
-    evento.precio = entrada === 'Pago' ? req.body.precio : null; // Solo asignamos precio si es "Pago"
-    evento.ubicacion = ubicacion;
-    evento.photo = photo;
-    await evento.save();
+    await sequelize.transaction(async transaction => {
+      // La foto solo cambia si llega una nueva; si no, se conserva (antes se borraba al editar)
+      evento.set({ ...datos, ...(req.file ? { photo: req.file.filename } : {}) });
+      await evento.save({ transaction });
+      // Las fechas de la gira se sustituyen enteras; en los demás tipos no hay
+      await EventoFecha.destroy({ where: { id_evento: evento.id_evento }, transaction });
+      if (fechas.length) {
+        await EventoFecha.bulkCreate(fechas.map(f => ({ ...f, id_evento: evento.id_evento })), { transaction });
+      }
+    });
 
-    // Enviar una respuesta al cliente
     res.status(200).json({
       code: 1,
       message: 'Evento actualizado con éxito',
-      data: evento
+      data: formatear(await Eventos.findByPk(id, conFechas))
     });
   } catch (error) {
     console.error(error);
@@ -189,35 +154,21 @@ const updateEvento = async (req, res) => {
   }
 };
 
-// Eliminar un evento
+// Eliminar un evento (sus fechas se borran en cascada)
 const deleteEvento = async (req, res) => {
   try {
-    const errors = validationResult(req);
-
-    // Si hay errores de validación, responde con un estado 400 Bad Request
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { id } = req.params;
-
-    // Buscar un evento por su ID en la base de datos y eliminarlo
-    const deletedEvento = await Eventos.destroy({ where: { id_evento: id } });
-
-    // Verificar si el evento fue encontrado y eliminado
+    if (erroresValidacion(req, res)) return;
+    const deletedEvento = await Eventos.destroy({ where: { id_evento: req.params.id } });
     if (!deletedEvento) {
       return res.status(404).json({
         code: -100,
         message: 'Evento no encontrado'
       });
     }
-
-    // Enviar una respuesta al cliente
     res.status(200).json({
       code: 1,
       message: 'Evento eliminado con éxito'
     });
-
   } catch (error) {
     console.error(error);
     res.status(500).json({

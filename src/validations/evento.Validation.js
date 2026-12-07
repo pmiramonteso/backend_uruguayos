@@ -1,6 +1,20 @@
 const { body } = require('express-validator');
 
+// En las giras, la fecha, la hora y el lugar se deducen de la lista de fechas (src/utils/eventoFechas.js)
+const noEsGira = body('tipo').not().equals('gira');
+
 const eventoValidator = [
+    body('tipo')
+        .optional()
+        .isIn(['unico', 'temporada', 'gira'])
+        .withMessage("El tipo debe ser 'unico', 'temporada' o 'gira'"),
+
+    body('horario')
+        .optional({ nullable: true })
+        .isString()
+        .isLength({ max: 120 })
+        .withMessage('El horario no debe superar los 120 caracteres'),
+
     body("titulo")
         .exists()
         .withMessage("El título del evento es obligatorio")
@@ -15,6 +29,7 @@ const eventoValidator = [
         .withMessage("La descripción debe ser una cadena de texto"),
 
     body("fecha")
+        .if(noEsGira)
         .exists()
         .withMessage("La fecha del evento es obligatoria")
         .isISO8601()
@@ -26,9 +41,9 @@ const eventoValidator = [
         .isISO8601()
         .withMessage("La fecha debe tener un formato válido (YYYY-MM-DD)"),
 
+    // Obligatoria solo en los eventos de fecha única: lo comprueba el controlador
     body("hora_inicio")
-        .exists()
-        .withMessage("La hora del evento es obligatoria")
+        .optional({ nullable: true, checkFalsy: true })
         .matches(/^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/)
         .withMessage("La hora debe tener un formato válido (HH:mm o HH:mm:ss)"),
 
@@ -59,6 +74,7 @@ const eventoValidator = [
         .withMessage("El precio debe ser un número positivo"),
     
     body("ubicacion")
+        .if(noEsGira)
         .exists()
         .isString()
         .withMessage("La ubicación debe ser una cadena de texto"),
